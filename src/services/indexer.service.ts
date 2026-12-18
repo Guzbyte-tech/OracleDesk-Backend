@@ -32,6 +32,7 @@ import { disabledEventProjections } from './stellar/spec-compat';
 import { requestSpecCheck } from './stellar/spec-monitor';
 import { printable } from './chain.service';
 import { priceYesBps } from '../generated/fpmm';
+import type { Market as OnChainMarket } from '../generated/market-core';
 import { withTimeout, deadline } from '../lib/resilience';
 import { applyMarketFinality } from './market-finality';
 import { writeAgentLog } from '../lib/agent-log';
@@ -369,18 +370,66 @@ async function applySideEffects(event: DecodedEvent): Promise<void> {
       });
       await anchorRefs('TRACE', trace.id, `trace:${onChainTraceId.toString()}`);
       const exit = trace.onChainTraceId === null
-        ? await prisma.positionExit.findUnique({ where: { traceId: trace.id }, select: { positionId: true, reason: true, context: true } })
+        ? await prisma.positionExit.findUnique({
+            where: { traceId: trace.id },
+            select: { positionId: true, reason: true, context: true, status: true, sharesSoldRaw: true },
+          })
         : null;
       const entryTraceId = (exit?.context as { entryTraceId?: string | null } | null)?.entryTraceId;
-      if (exit && entryTraceId) {
-        const followers = await prisma.copyTrade.findMany({ where: { traceId: entryTraceId, status: 'CONFIRMED' }, select: { userId: true } });
-        for (const follower of followers) {
-          notifyUser(follower.userId, 'POSITION_EXITED', {
-            exitTraceId: trace.id,
-            positionId: exit.positionId,
+      if (exit?.status === 'CONFIRMED' && entryTraceId) {
+        const followers = await prisma.copyTrade.findMany({
+          where: {
+            traceId: entryTraceId,
             marketId: trace.marketId,
-            reason: exit.reason,
-          });
+            status: 'EXECUTED',
+            sharesRaw: { not: null },
+          },
+          select: { id: true, userId: true, followerWallet: true, direction: true, sharesRaw: true },
+        });
+        const market = await prisma.market.findUnique({
+          where: { id: trace.marketId },
+          select: { onChainMarketId: true },
+        });
+        if (market?.onChainMarketId == null) {
+          logger.warn({ traceId: trace.id, marketId: trace.marketId }, 'Copy-exit transaction skipped: market is not on-chain');
+          return;
+        }
+
+        let onChainMarket: OnChainMarket;
+        try {
+          const chain = await import('./chain.service');
+          onChainMarket = await chain.getOnChainMarket(market.onChainMarketId);
+        } catch (err) {
+          logger.error({ err, traceId: trace.id, marketId: trace.marketId }, 'Could not quote follower copy exits');
+          return;
+        }
+        const { planExit, EXIT_SLIPPAGE_BPS } = await import('./exit.service');
+        for (const follower of followers) {
+          try {
+            const shares = BigInt(follower.sharesRaw ?? '0');
+            if (shares <= 0n) continue;
+            const plan = planExit(onChainMarket, follower.direction, shares, EXIT_SLIPPAGE_BPS, shares);
+            notifyUser(follower.userId, 'POSITION_EXITED', {
+              exitTraceId: trace.id,
+              positionId: exit.positionId,
+              marketId: trace.marketId,
+              reason: exit.reason,
+              copyTradeId: follower.id,
+              transactionPayload: {
+                contractId: CONTRACTS.marketCore,
+                method: 'sell',
+                onChainMarketId: market.onChainMarketId.toString(),
+                outcome: follower.direction === 'YES' ? 'Yes' : 'No',
+                sharesToSellRaw: plan.sharesTarget.toString(),
+                collateralOutRaw: plan.collateralOut.toString(),
+                maxSharesInRaw: plan.maxSharesIn.toString(),
+                userWallet: follower.followerWallet,
+              },
+              instructions: 'Review and sign market_core.sell in the follower wallet. This quote may change before submission.',
+            });
+          } catch (err) {
+            logger.error({ err, copyTradeId: follower.id, traceId: trace.id }, 'Could not build follower copy-exit transaction');
+          }
         }
       }
     }

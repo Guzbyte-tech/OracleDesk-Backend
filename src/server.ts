@@ -363,29 +363,44 @@ async function bootstrap(): Promise<void> {
   onShutdown('stop-intake', 'event-listener', async () => { stopEventListener?.(); }, 2_000);
   onShutdown('stop-producers', 'crons', async () => { stopAllScheduledJobs(); }, 1_000);
   onShutdown('stop-producers', 'spec-monitor', async () => { stopSpecMonitor?.(); }, 1_000);
-  onShutdown('stop-producers', 'outbox-worker', async () => { await stopOutboxWorker?.(); }, 3_000);
-  onShutdown('stop-producers', 'fanout', async () => { if (stopFanout) await stopFanout(); }, 5_000);
+  onShutdown('stop-producers', 'outbox-worker', async () => { await stopOutboxWorker?.(); }, 6_000);
+  onShutdown('stop-producers', 'fanout', async () => { if (stopFanout) await stopFanout(); }, 3_000);
   onShutdown('stop-producers', 'secret-refresh', async () => { stopSecretRefresh?.(); }, 1_000);
   onShutdown('stop-producers', 'ops-alerts', async () => { stopOpsAlerts?.(); }, 1_000);
   onShutdown('stop-producers', 'socket-stream-monitor', async () => { stopStreamMonitor?.(); }, 1_000);
+  onShutdown('settle-writes', 'agent-chain-writes', async () => {
+    const chain = await import('./services/chain.service');
+    await chain.waitForAgentWrites();
+  }, 8_000);
   onShutdown('release-leases', 'redis-waiters', async () => { await releaseAllWaiters(); }, 2_000);
   onShutdown('close-transports', 'socket-stream-adapter', async () => { if (closeStreamAdapter) await closeStreamAdapter(); }, 2_000);
-  onShutdown('close-transports', 'prisma', async () => { await prisma.$disconnect(); }, 5_000);
-  onShutdown('close-transports', 'redis', async () => { await closeRedis(); }, 3_000);
+  onShutdown('close-transports', 'http-server', async () => {
+    if (io) {
+      await new Promise<void>((resolve) => io!.close(() => resolve()));
+    } else if (probeServer?.listening) {
+      await new Promise<void>((resolve) => probeServer!.close(() => resolve()));
+    }
+  }, 3_000);
+  onShutdown('close-transports', 'prisma', async () => { await prisma.$disconnect(); }, 3_000);
+  onShutdown('close-transports', 'redis', async () => { await closeRedis(); }, 2_000);
 
   // ─── Graceful Shutdown ───
+  let shutdownStarted = false;
   const shutdown = async (signal: string) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
     logger.info({ signal }, 'Shutting down gracefully...');
-    // Force exit if shutdown (drain + close) takes too long
-    setTimeout(() => {
+    const drainMs = rolePlan.startHttpAndSockets ? config.SHUTDOWN_DRAIN_MS : 0;
+    const deadline = Date.now() + drainMs + 19_000;
+    const forceExit = setTimeout(() => {
       logger.error('Forced shutdown after timeout');
       process.exit(1);
-    }, 15_000);
-    // Report 503 from /readyz first so load balancers stop routing before the socket closes.
+    }, Math.max(1, deadline - Date.now()));
     health.startDraining();
-    await new Promise((resolve) => setTimeout(resolve, config.SHUTDOWN_DRAIN_MS));
     const { triggerShutdown } = await import('./lib/shutdown');
     triggerShutdown();
+    stopAllScheduledJobs();
+    if (drainMs > 0) await new Promise((resolve) => setTimeout(resolve, drainMs));
 
     if (throttle) {
       throttle.flush();
@@ -393,22 +408,12 @@ async function bootstrap(): Promise<void> {
     }
     if (stopSlowGuard) stopSlowGuard();
 
-    const report = await runShutdown(12_000);
+    const report = await runShutdown(Math.max(0, deadline - Date.now()));
     logger.info({ report }, 'shutdown-coordinator: completed');
 
-    if (io) {
-      io.close(() => {
-        logger.info('HTTP server closed');
-        process.exit(0);
-      });
-    } else if (probeServer) {
-      probeServer.close(() => {
-        logger.info('Probe server closed');
-        process.exit(0);
-      });
-    } else {
-      process.exit(0);
-    }
+    clearTimeout(forceExit);
+    logger.info('Server transports closed');
+    process.exit(0);
   };
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));

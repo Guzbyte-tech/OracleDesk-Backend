@@ -273,7 +273,7 @@ export async function confirmCopyTrade(req: Request, res: Response): Promise<voi
 const copyTradeSelect = {
   id: true, traceId: true, marketId: true, direction: true, amountRaw: true,
   status: true, pnl: true, collateralRaw: true, sharesRaw: true, feeRaw: true,
-  txHash: true, ledger: true, chainEventId: true, confirmedAt: true,
+  txHash: true, outerTxHash: true, ledger: true, chainEventId: true, confirmedAt: true,
   failureCode: true, verificationAttempts: true, expiresAt: true, createdAt: true,
   trace: { select: { id: true, decisionType: true, edge: true, ipfsCid: true } },
   market: { select: { id: true, question: true, onChainMarketId: true } },

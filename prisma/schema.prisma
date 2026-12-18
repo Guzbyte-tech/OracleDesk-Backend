@@ -717,6 +717,7 @@ model CalibrationSnapshot {
 model CopyTrade {
   id                   String          @id @default(uuid())
   userId               String
+  followerWallet       String
   traceId              String
   marketId             String
   tradeId              String?
@@ -727,6 +728,8 @@ model CopyTrade {
   amountRaw            String?
   /// CHECK: copy_trades_tx_hash_format (txHash IS NULL OR 64 hex chars)
   txHash               String?         @unique
+  /// Network-reported fee-bump envelope hash; txHash remains the follower-signed inner hash.
+  outerTxHash          String?         @unique
   builderFee           Float           @default(0)
   status               CopyTradeStatus @default(PENDING)
   pnl                  Float?
@@ -748,6 +751,7 @@ model CopyTrade {
   trade  Trade?         @relation(fields: [tradeId], references: [id])
 
   @@index([userId])
+  @@index([followerWallet, status])
   @@index([traceId])
   @@index([status])
   @@index([status, expiresAt])
