@@ -1172,6 +1172,9 @@ The backend verifies the transaction on-chain via Stellar RPC:
 - Asserts that executed `collateral` does not exceed `amountRaw`.
 - Checks the transaction envelope (direct `marketCore.buy` call or smart wallet routing).
 - Re-use of a `txHash` across multiple copy trades is forbidden and returns `409 COPY_TRADE_TX_ALREADY_USED`.
+- For fee-bumped transactions, `txHash` in copy-trade records is the follower-signed
+  inner hash and `outerTxHash` is the network-reported envelope hash. Either hash
+  can be used to match the indexed trade event.
 
 If the transaction has not yet been indexed or seen by Stellar RPC, the endpoint returns:
 `202 Accepted` with `{ "status": "CONFIRMING", "retryAfterSeconds": 5 }`.
@@ -1977,18 +1980,45 @@ Once per daily pass, when it has less than an hour left.
 When a copy trade becomes `EXECUTED`, whether the user confirmed it or the
 indexer or sweep matched the on-chain `Trade` event first. `verified` is true
 when the buy was matched to that event (every path that sets `EXECUTED` does
-this today).
+this today). For fee-bumped transactions, `txHash` is the follower-signed
+inner hash and `outerTxHash` is the network-reported envelope hash.
 
 ```json
-{ "copyTradeId": "uuid", "txHash": "64-hex", "status": "EXECUTED", "verified": true }
+{
+  "copyTradeId": "uuid",
+  "txHash": "64-hex",
+  "outerTxHash": "64-hex",
+  "status": "EXECUTED",
+  "verified": true
+}
 ```
 
 #### `POSITION_EXITED`
 When an exit reasoning trace is confirmed on-chain. Sent to users whose
-confirmed copy trade references the position's entry trace.
+executed copy trade references the position's entry trace. The private payload
+includes an unsigned `transactionPayload` for a `market_core.sell` using the
+follower's copied shares and a fresh indicative quote; the follower must review
+and sign it in their own wallet.
 
 ```json
-{ "exitTraceId": "uuid", "positionId": "uuid", "marketId": "uuid", "reason": "STOP_LOSS" }
+{
+  "exitTraceId": "uuid",
+  "positionId": "uuid",
+  "marketId": "uuid",
+  "reason": "STOP_LOSS",
+  "copyTradeId": "uuid",
+  "transactionPayload": {
+    "contractId": "C… (market-core)",
+    "method": "sell",
+    "onChainMarketId": "0",
+    "outcome": "Yes",
+    "sharesToSellRaw": "1000000",
+    "collateralOutRaw": "900000",
+    "maxSharesInRaw": "1010000",
+    "userWallet": "G…"
+  },
+  "instructions": "Review and sign market_core.sell in the follower wallet. This quote may change before submission."
+}
 ```
 
 ### Public events

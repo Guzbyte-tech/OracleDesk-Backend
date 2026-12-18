@@ -63,6 +63,7 @@ import {
   recordChainWriteOutcome,
   type AgentScope,
 } from './agent-controls.service';
+import { acquireSharedAgentLease } from './stellar/shared-agent-lease';
 
 export { memoryChainCache };
 
@@ -162,6 +163,30 @@ export function setChainCache(cache: ChainCache | null): void {
 
 export function chainCacheStats() {
   return getChainCache().stats();
+}
+
+let activeAgentWrites = 0;
+const agentWriteWaiters = new Set<() => void>();
+
+function trackAgentWrite(): () => void {
+  activeAgentWrites++;
+  return () => {
+    activeAgentWrites--;
+    if (activeAgentWrites === 0) {
+      for (const resolve of agentWriteWaiters) resolve();
+      agentWriteWaiters.clear();
+    }
+  };
+}
+
+export async function waitForAgentWrites(): Promise<void> {
+  while (activeAgentWrites > 0) {
+    await new Promise<void>((resolve) => agentWriteWaiters.add(resolve));
+  }
+}
+
+export function activeAgentWriteCount(): number {
+  return activeAgentWrites;
 }
 
 /** Value from a simulated call, unwrapping contract `Result`s into ChainErrors. */
@@ -296,12 +321,36 @@ async function write<T>(
   signal?: AbortSignal,
   ref?: WriteRef,
 ): Promise<WriteResult<T>> {
+  const release = trackAgentWrite();
+  try {
+    return await writeImpl<T>(scope, opClass, contract, method, args, call, signal, ref);
+  } finally {
+    release();
+  }
+}
+
+async function writeImpl<T>(
+  scope: AgentScope,
+  opClass: OperationClass,
+  contract: WriteContract,
+  method: string,
+  args: Record<string, unknown>,
+  call: WriteCall,
+  signal?: AbortSignal,
+  ref?: WriteRef,
+): Promise<WriteResult<T>> {
   const seenVersion = await assertAgentActive(scope);
   try {
     const viaAgentAccount = config.CHAIN_EXECUTION_MODE === 'live' && getChannelPool().size === 0;
     const result = viaAgentAccount
       ? await liveWriteWithRetry<T>(scope, seenVersion, opClass, contract, method, args, call, signal, ref)
-      : await submitWrite<T>(scope, seenVersion, opClass, contract, method, args, call, signal, ref);
+      : config.CHAIN_EXECUTION_MODE === 'live'
+        ? await withSharedAgentLease(
+            signerFor(writeRole(scope, contract, method)).publicKey as string,
+            signal,
+            () => submitWrite<T>(scope, seenVersion, opClass, contract, method, args, call, signal, ref),
+          )
+        : await submitWrite<T>(scope, seenVersion, opClass, contract, method, args, call, signal, ref);
     await recordChainWriteOutcome(scope, true, null);
     return result;
   } catch (err) {
@@ -310,6 +359,20 @@ async function write<T>(
       await recordChainWriteOutcome(scope, false, err instanceof ChainError ? err.contractError : null);
     }
     throw err;
+  }
+}
+
+async function withSharedAgentLease<T>(
+  account: string,
+  signal: AbortSignal | undefined,
+  submit: () => Promise<T>,
+): Promise<T> {
+  const lease = await acquireSharedAgentLease(account, config.SEQ_LOCK_WAIT_MS, signal);
+  try {
+    lease.assertHeld();
+    return await submit();
+  } finally {
+    await lease.release();
   }
 }
 
@@ -535,6 +598,9 @@ async function submitWrite<T>(
 
   let sendRes: any;
   try {
+    if (signal?.aborted) {
+      throw new ChainError(`${method} cancelled before submission`, null, { method }, 'CHAIN_WRITE_CANCELLED');
+    }
     sendRes = await withTimeout(
       'rpc-write',
       async () => {
@@ -543,7 +609,6 @@ async function submitWrite<T>(
         }
         return (tx as any).send?.() ?? (tx as any).signAndSend?.();
       },
-      { signal },
     );
   } catch (err: any) {
     if (err instanceof TimeoutError || err?.code === 'UPSTREAM_TIMEOUT') {
@@ -775,6 +840,9 @@ async function attemptWrite<T>(
         try {
           // Fence: a holder that lost its lock must never submit.
           ctx.assertHeld();
+          if (ctx.signal.aborted) {
+            throw new ChainError(`${method} cancelled before submission`, null, { method }, 'CHAIN_WRITE_CANCELLED');
+          }
           sendStarted = true;
           const sendRes: any = await withTimeout(
             'rpc-write',
@@ -784,7 +852,6 @@ async function attemptWrite<T>(
               }
               return (tx as any).send?.();
             },
-            { signal: ctx.signal },
           );
           outboxRow = await acceptSend(store, outboxRow, contract, txHash, sendRes);
           await crashPoint('after-send-accepted');
@@ -1014,7 +1081,38 @@ async function confirmSubmitted<T>(c: ConfirmInput<T>): Promise<WriteResult<T>> 
         },
         update: { decision },
       })
-      .catch(() => undefined);
+      .catch((err) => logger.warn({ err, txHash: finalHash }, 'Could not record chain submission decision'));
+
+  const handoffToRecovery = async (): Promise<never> => {
+    await submissionRecord('PENDING');
+    let pendingRow: ChainTransactionRow | null;
+    try {
+      pendingRow = await store.transition(outboxRow.id, ['SUBMITTED'], 'PENDING', {});
+    } catch (err) {
+      throw new ChainError(
+        `${method} could not hand its submitted transaction to outbox recovery`,
+        null,
+        { outboxId: outboxRow.id, txHash: finalHash, cause: err instanceof Error ? err.message : String(err) },
+        'OUTBOX_HANDOFF_FAILED',
+      );
+    }
+    if (!pendingRow) {
+      const current = await store.findById(outboxRow.id);
+      if (!current || !['PENDING', 'SUCCESS', 'FAILED', 'EXPIRED'].includes(current.status)) {
+        throw new ChainError(
+          `${method} could not hand its submitted transaction to outbox recovery`,
+          null,
+          { outboxId: outboxRow.id, txHash: finalHash },
+          'OUTBOX_HANDOFF_FAILED',
+        );
+      }
+    }
+    throw new ChainPendingError(
+      `${method} submitted; outcome handed to outbox recovery (tx ${finalHash})`,
+      (pendingRow ?? outboxRow).id,
+      finalHash,
+    );
+  };
 
   const pollIntervalMs = 2000;
   // #35: the inline wait is bounded; past it the write returns CHAIN_PENDING
@@ -1025,14 +1123,7 @@ async function confirmSubmitted<T>(c: ConfirmInput<T>): Promise<WriteResult<T>> 
   let decision: ExpiryDecision = 'PENDING';
 
   while (Date.now() - pollStart < maxPollTimeoutMs) {
-    if (c.signal?.aborted) {
-      throw new ChainError(
-        `${method} poll aborted`,
-        null,
-        { outcome: 'unknown', txHash: finalHash },
-        'CHAIN_SUBMISSION_TIMEOUT',
-      );
-    }
+    if (c.signal?.aborted) await handoffToRecovery();
 
     let txStatusRes: any;
     try {
@@ -1085,15 +1176,9 @@ async function confirmSubmitted<T>(c: ConfirmInput<T>): Promise<WriteResult<T>> 
   }
 
   if (decision === 'PENDING') {
-    await submissionRecord('PENDING');
     // #35: submitted but unconfirmed within the inline wait. The recovery
     // worker resolves it; the caller records an intermediate state.
-    const pendingRow = await store.transition(outboxRow.id, ['SUBMITTED'], 'PENDING', {}).catch(() => null);
-    throw new ChainPendingError(
-      `${method} submitted; outcome pending (tx ${finalHash})`,
-      (pendingRow ?? outboxRow).id,
-      finalHash,
-    );
+    await handoffToRecovery();
   }
 
   if (decision === 'FAILED') {

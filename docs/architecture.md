@@ -40,9 +40,10 @@ Every Stellar transaction consumes one sequence number of its source account. Se
 - The **fencing token** (the ticket) is written next to the cached sequence (`seq:<net>:<account>`, `seq:<net>:<account>:fence`) by atomic Lua scripts (`ADVANCE_SEQUENCE_SCRIPT`, `RESYNC_SEQUENCE_SCRIPT`) that verify both lock ownership (`KEYS[3]`) and fencing token monotonicity, so a holder that lost its lock can never corrupt the counter. Before `sendTransaction`, the caller calls `ctx.assertHeld()`; a stale holder aborts without submitting.
 - The cached sequence is initialised non-destructively with `SET NX` (`initSequenceIfAbsent`) at startup and on first use, and advanced by exactly one only when the network **accepted** the envelope. On `SequenceLockLost`, the caller never resyncs. On a send timeout or `UNKNOWN_OUTCOME`, the caller reserves `allocated + 1` (`ctx.reserveAllocated()`) because the envelope may still land. On `BAD_SEQUENCE`, `ctx.resync('bad-sequence')` uses `mode: 'raise'` first; it only lowers the cache (`mode: 'lower'`) when `proveNoPendingAbove` proves every in-flight outbox envelope above `rpcSeq` has a `maxTime` strictly behind the latest ledger close time—otherwise it raises an ops alert and throws `SEQUENCE_DIVERGED`. All script sequence comparisons use decimal string length + lexical order so int64 sequences (> 2^53) never lose precision.
 - Dry-run takes no lock and never touches the sequence cache. Simulation does not consume a sequence. Redis being unavailable makes a live write fail closed (`SEQUENCE_LOCK_UNAVAILABLE`), never submit unlocked.
+- Each live agent-account write also holds the `agent` row in the shared `agent_leases` table while building and submitting. This is the same lease name used by the contracts `agentd`; a holder from either runtime prevents the other from signing until the lease expires or is released. Backend writes acquire and release the lease individually so API and worker roles can coexist; missing or unavailable lease storage fails closed.
 - The binding clients build through `rpc.getAccount` themselves, so the allocated sequence cannot be handed to them directly. After simulation, `rebuildWithSequence` rewrites the built transaction with `TransactionBuilder.cloneFrom` (replacing the source account and re-applying the Soroban data), which is a clean seam that does not edit `src/generated`. Auth entries are unaffected because the agent uses source-account credentials.
 
-The lock covers one attempt, from sequence allocation until `sendTransaction` returns; confirmation polling happens after release, which is safe because the sequence is already reserved.
+The source-account lock covers one attempt, from sequence allocation until `sendTransaction` returns; confirmation polling happens after release, which is safe because the sequence is already reserved. A separate in-flight write counter remains active until the outbox completion path finishes, allowing shutdown to settle submitted writes before closing database and Redis connections.
 
 ### Write failure classification and retry (#40)
 
@@ -1358,7 +1359,7 @@ External dependencies (Stellar RPC, Pinata IPFS, Gemini LLM, GDELT, and FRED) ar
 - **Bulkheads**: Per-dependency concurrency and queue capacity limits via `Bulkhead` in `src/lib/resilience.ts` to prevent pool exhaustion and cascading failures.
 - **Timeouts & Deadlines**: Explicit per-call timeouts (`withTimeout`) and end-to-end deadlines for multi-step agent cycles (`market-maker`, `trader`).
 - **Signal propagation**: Express request aborts (`req.signal`) propagate down to external network calls.
-- **Graceful shutdown**: `src/lib/shutdown.ts` coordinates teardown across HTTP, database, Redis, and background cron loops.
+- **Graceful shutdown**: `src/lib/shutdown.ts` coordinates teardown across HTTP, database, Redis, and background cron loops. The deadline is derived from the HTTP drain window plus a fixed 19-second shutdown allowance; worker and indexer roles skip the drain. The coordinator stops producers, waits for in-flight chain writes to hand off or settle, then closes transports within the remaining budget.
 
 ## Reasoning Trace Auditing
 

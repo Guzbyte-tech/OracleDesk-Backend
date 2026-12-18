@@ -608,7 +608,8 @@ export const envObjectSchema = z
     HEALTH_BALANCE_MIN_RUNWAY_HOURS: z.string().default('24').transform(Number).pipe(z.number().min(0)),
     HEALTH_BALANCE_TTL_MS: z.string().default('60000').transform(Number).pipe(z.number().int().min(0)),
     // Time /readyz reports "draining" before the HTTP server stops accepting.
-    SHUTDOWN_DRAIN_MS: z.string().default('5000').transform(Number),
+    SHUTDOWN_DRAIN_MS: z.string().default('5000').transform(Number)
+      .pipe(z.number().int().min(0).max(86_400_000)),
 
     // ── Cron run history retention (#336) ─────────────────────────────────
     CRON_RUNS_RETENTION_DAYS: z.string().default('14').transform(Number).pipe(z.number().int().min(1)),

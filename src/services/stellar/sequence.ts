@@ -30,6 +30,7 @@ import { ChainError } from './errors';
 import { rpcServer } from './clients';
 import { withTimeout } from '../../lib/resilience';
 import { raiseOpsAlert } from '../ops-alerts/engine';
+import { acquireSharedAgentLease } from './shared-agent-lease';
 
 /** Thrown inside the critical section when this holder lost its lock (#36). */
 export class SequenceLockLost extends Error {
@@ -67,6 +68,7 @@ export interface SequenceDeps {
   rpc: Pick<rpc.Server, 'getAccount' | 'getLatestLedger'>;
   redis?: ReturnType<typeof getRedis>;
   db?: Pick<typeof prisma, 'chainTransaction'>;
+  acquireAgentLease: typeof acquireSharedAgentLease;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
@@ -93,6 +95,7 @@ function deps(override: Partial<SequenceDeps> = {}): Required<SequenceDeps> {
     rpc: override.rpc ?? testDeps?.rpc ?? rpcServer,
     redis: override.redis ?? testDeps?.redis ?? getRedis(),
     db: override.db ?? testDeps?.db ?? prisma,
+    acquireAgentLease: override.acquireAgentLease ?? testDeps?.acquireAgentLease ?? acquireSharedAgentLease,
     now: override.now ?? testDeps?.now ?? Date.now,
     sleep: override.sleep ?? testDeps?.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms))),
     random: override.random ?? testDeps?.random ?? Math.random,
@@ -180,15 +183,20 @@ export async function withSourceAccount<T>(
   const alreadyHeld = heldAccounts.getStore();
   if (alreadyHeld?.has(account)) throw new SequenceReentrancy(account);
 
+  const waitMs = opts.waitMs ?? config.SEQ_LOCK_WAIT_MS;
+  const sharedAgentLease = config.CHAIN_EXECUTION_MODE === 'live'
+    ? await d.acquireAgentLease(account, waitMs, opts.signal)
+    : null;
   let handle;
   try {
-    handle = await acquireLock(lock, config.SEQ_LOCK_TTL_MS, opts.waitMs ?? config.SEQ_LOCK_WAIT_MS, {
+    handle = await acquireLock(lock, config.SEQ_LOCK_TTL_MS, waitMs, {
       redis: d.redis,
       now: d.now,
       sleep: d.sleep,
       random: d.random,
     });
   } catch (err) {
+    await sharedAgentLease?.release();
     // Fail closed: never fall back to an unlocked submission.
     throw new ChainError(
       `could not take the source-account lock for ${account}`,
@@ -198,9 +206,10 @@ export async function withSourceAccount<T>(
     );
   }
   if (!handle) {
+    await sharedAgentLease?.release();
     throw new ChainError(`timed out waiting for the source-account lock for ${account}`, null, {
       account,
-      waitMs: opts.waitMs ?? config.SEQ_LOCK_WAIT_MS,
+      waitMs,
       retriable: true,
     }, 'SEQUENCE_LOCK_TIMEOUT');
   }
@@ -243,7 +252,18 @@ export async function withSourceAccount<T>(
 
   // Read (or initialise) the cached sequence and hand the build an Account
   // carrying it; the SDK increments by one when it builds the transaction.
-  let allocated = await currentSequence(account, seqKey, d);
+  let allocated: bigint;
+  try {
+    allocated = await currentSequence(account, seqKey, d);
+  } catch (err) {
+    opts.signal?.removeEventListener('abort', onParentAbort);
+    clearInterval(heartbeat);
+    await sharedAgentLease?.release();
+    await releaseLock(lock, handle.token, d.redis).catch((releaseErr) =>
+      logger.error({ err: releaseErr, account }, 'sequence: failed to release lock after sequence read failure'),
+    );
+    throw err;
+  }
   const accountObj = new Account(account, allocated.toString());
 
   const ctx: SequenceContext = {
@@ -265,6 +285,7 @@ export async function withSourceAccount<T>(
     },
     assertHeld: () => {
       if (lost) throw new SequenceLockLost(account);
+      sharedAgentLease?.assertHeld();
     },
     advanceSequence: () => advance(allocated + 1n),
     reserveAllocated: () => advance(allocated + 1n),
@@ -316,6 +337,7 @@ export async function withSourceAccount<T>(
     clearInterval(heartbeat);
     const heldMs = d.now() - startedAt;
     if (heldMs > 10_000) logger.warn({ account, heldMs }, 'sequence: source-account lock held for a long time');
+    await sharedAgentLease?.release();
     await releaseLock(lock, handle.token, d.redis).catch((err) =>
       logger.error({ err, account }, 'sequence: failed to release source-account lock'),
     );
