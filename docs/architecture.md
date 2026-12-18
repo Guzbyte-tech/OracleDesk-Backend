@@ -1276,12 +1276,13 @@ attempt is `acquire()` → call → `record()`:
   admitted (`probeHolder`), and if that slot is held by a non-`dispute` class, a `dispute` call
   may take a second probe slot (`probeHolder2`) so routine probing never blocks a time-critical
   dispute review (#327).
-- **LLM budget classes (#327)**: Each `CallContext` maps to one of six `PurposeClass`es via
+- **LLM budget classes (#327)**: Each `CallContext` maps to one of seven `PurposeClass`es via
   `PURPOSE_CLASS` (`dispute_review → dispute`, `admin_* / eval → admin`, `market_generation → generation`,
-  `forecast → forecast`, `trace_hedge → hedge`, unknown → `other`). Each class has `{ guaranteePct, capPct, canBorrow, bucketReserve }`,
+  `forecast / trader_forecast → forecast`, `trace_hedge / trader_trace_hedge → hedge`, `canary → canary`, unknown → `other`). Admin-initiated forecasts and trace hedges use the `admin` class. Each class has `{ guaranteePct, capPct, canBorrow, bucketReserve }`,
   configurable via `LLM_CLASS_POLICY` (defaults: `dispute {15, 40, true, 2}`, `admin {10, 100, true, 1}`,
-  `generation {20, 50, true, 0}`, `forecast {20, 50, true, 0}`, `hedge {5, 20, true, 0}`, `other {0, 10, false, 0}`;
+  `generation {20, 50, true, 0}`, `forecast {20, 50, true, 0}`, `hedge {5, 20, true, 0}`, `canary {0, 10, false, 0}`, `other {0, 10, false, 0}`;
   `LLM_ADMIN_RESERVE_PCT` is deprecated and maps onto `admin.guaranteePct`).
+  Canary probes use the normal lease, rate-limit and breaker path, with a non-borrowing daily class cap and a per-pass cost reservation.
   For daily budget `B` (`LLM_DAILY_TOKEN_BUDGET` and `LLM_DAILY_COST_BUDGET_MICROS`), class usage
   `u_c = used_c + reserved_c`, total `U`, guarantee `g_c = floor(B · guaranteePct_c / 100)`,
   cap `cap_c = floor(B · capPct_c / 100)`, and `heldBack = Σ_{d≠c} max(0, g_d − u_d)`:

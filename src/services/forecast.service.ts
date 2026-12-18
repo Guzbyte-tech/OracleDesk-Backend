@@ -28,6 +28,7 @@ import { getRedis } from '../lib/redis';
 import { now as clockNow } from '../lib/clock';
 import { callLLMStructured } from '../lib/llm';
 import { LlmBudgetExceeded } from '../lib/llm-budget';
+import { currentContext } from '../lib/context';
 import { defineStructured } from '../lib/llm-schema';
 import { forecastV1, getPrompt, type ForecastVars, type PromptDef } from '../lib/prompts';
 import { canonicalJson, sha256Hex, verifyTraceHash } from '../utils/hash.util';
@@ -360,9 +361,12 @@ export function llmForecaster(
           break;
         }
         try {
+          const adminInitiated = currentContext()?.kind === 'http';
           const result = await callLLMStructured(forecastSpec, { system, user }, {
             maxTokens: 1500,
-            ctx: { purpose: 'forecast', priority: 'cron' },
+            ctx: adminInitiated
+              ? { purpose: 'admin_forecast', priority: 'admin' }
+              : { purpose: 'trader_forecast', priority: 'cron' },
             task: 'forecasting',
             prompt: { id: promptDef.id, version: promptDef.version, hash: promptDef.contentHash },
           });

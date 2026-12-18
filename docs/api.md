@@ -150,7 +150,7 @@ Chain-write probes (#220): `outbox`, `signers` and `channels` are also listed. E
 
 `GET /health` → `{ status: "healthy", uptime: number }`. Deprecated: it sends `Deprecation: true` and `Link: </readyz>; rel="successor-version"`.
 
-`GET /api/v1/admin/status` (admin JWT) → probe details with latencies, indexer cursor vs RPC latest ledger and lag, last success/failure per cron job (in memory, reset on restart), chain execution mode, agent public key, LLM provider configuration and Gemini breaker state, per-dependency and per-class RPC/outbound bulkhead metrics (`bulkheads`), and process info.
+`GET /api/v1/admin/status` (admin JWT) → probe details with latencies, indexer cursor vs RPC latest ledger and lag, last success/failure per cron job (in memory, reset on restart), chain execution mode, agent public key, LLM provider configuration and Gemini breaker state, daily LLM token/cost usage by purpose class (including the isolated `canary` class), per-dependency and per-class RPC/outbound bulkhead metrics (`bulkheads`), and process info.
 
 When an outbound dependency bulkhead rejects or sheds a request, the API returns `503 UPSTREAM_SATURATED` with a `Retry-After` header (seconds) and `error.details`: `{ dependency, class, retryAfter }`.
 
