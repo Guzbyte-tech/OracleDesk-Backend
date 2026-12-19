@@ -15,7 +15,10 @@ export interface ThrottleOptions {
 
 export interface MarketPricePayload {
   onChainMarketId: string;
-  marketId: string | null;
+  /** Database id when known, otherwise `chain:<onChainMarketId>` (never null). */
+  marketId: string;
+  /** False when `marketId` is the chain placeholder (#413). */
+  marketKnown: boolean;
   priceYesBps: number;
   ledger: number;
   eventId: string;
@@ -156,7 +159,14 @@ export class SocketThrottle {
     this.lastEmittedAt.set(marketKey, this.now());
     this.lastEmittedLedger.set(marketKey, update.ledger);
 
-    this.sink.emit('MARKET_PRICE', update, { volatile: false });
+    // Frontend requires a non-empty marketId (#413): fall back to a namespaced chain placeholder.
+    const marketId = update.marketId ?? null;
+    const payload: MarketPricePayload = {
+      ...update,
+      marketId: marketId ?? `chain:${update.onChainMarketId}`,
+      marketKnown: marketId !== null,
+    };
+    this.sink.emit('MARKET_PRICE', payload, { volatile: false });
     this.incrementEmitted('MARKET_PRICE');
   }
 
