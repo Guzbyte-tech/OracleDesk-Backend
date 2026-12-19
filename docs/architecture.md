@@ -688,6 +688,26 @@ Resolution-class findings are deferred while the indexer cursor trails the obser
 
 **Fingerprints and alerts.** `fingerprint = sha256(invariant | subjectId | evidence-core)` carries a finding across runs (`firstSeenRunId`). A finding whose fingerprint was acknowledged is recorded `ACKED` and not re-alerted. A `CRITICAL` finding is sent once per new fingerprint to the `sinksFromConfig()` alert sinks (level `CRITICAL`) and logged as a `MONEY_AUDIT_FINDING` agent log (`TRADER`, `ERROR`). Runs and findings persist in `money_audit_runs` / `money_audit_findings`; the admin endpoints are in [api.md](api.md).
 
+### Payment invariants (#435)
+
+`services/money-audit/payment-invariants.ts` adds nine invariants over `payment_events`, `subscriptions`, `payment_claims`, `receipts`, `allowance_charges`, `refunds` and `x402_settlements`, appended to `INVARIANTS` and read from the same `REPEATABLE READ` snapshot as the rest (`prismaSnapshot`'s new `confirmedPaymentEvents`/`activeSubscriptionsWithoutConfirmedEvent`/`staleReservedCharges`/`x402Settlements`/`orphanedClaims` methods — `allowance_charges` has no Prisma delegate yet (#425), so it is read with raw SQL like everything else here). Every amount comparison is `bigint` from `amountRaw` strings; the `amount` Float mirror is never read.
+
+| Invariant | Severity | Check | Repair |
+| --- | --- | --- | --- |
+| `PAYMENT_CLAIMS_SUM_MISMATCH` | HIGH | a `CONFIRMED` event's non-`REFUND` claims don't sum to `amountRaw`; a `REFUNDED` event with no `REFUND` claim or no `CONFIRMED` refund row | — |
+| `PAYMENT_EVENT_WITHOUT_CLAIM` | HIGH | `CONFIRMED` event at/after `MONEY_AUDIT_CLAIMS_SINCE_LEDGER` with no claim row at all | — |
+| `PAYMENT_EVENT_WITHOUT_SUBSCRIPTION` | CRITICAL | `CONFIRMED` `DAILY_PASS`/`PER_TRACE` event with no subscription for its `txHash` — paid, got nothing | — |
+| `SUBSCRIPTION_WITHOUT_PAYMENT` | CRITICAL | `ACTIVE` subscription with a `txHash` and no `CONFIRMED` event — access granted without payment | — |
+| `PAYMENT_WITHOUT_RECEIPT` | MEDIUM | `CONFIRMED` event at/after `MONEY_AUDIT_RECEIPTS_SINCE_LEDGER` with no `Receipt` | re-issues the receipt from stored columns, no RPC |
+| `ALLOWANCE_CHARGE_MISMATCH` | MEDIUM | `DAILY_PASS`/`PER_TRACE` event with no `COMMITTED` allowance charge for its `txHash`, or a differing amount | — |
+| `ALLOWANCE_RESERVATION_STALE` | MEDIUM | `RESERVED` charge whose `expiresAt` passed more than `MONEY_AUDIT_GRACE_MS` ago | — |
+| `X402_SETTLEMENT_UNRECORDED` | HIGH | `x402_settlements` row stuck `RECEIVED`, or `RECORDED` with no `X402_SETTLEMENT` claim | — |
+| `CLAIM_ORPHANED` | HIGH | a non-`REFUND`/`BACKFILL` claim with neither a matching event nor an x402 settlement | — |
+
+**Cut-over and scan window.** Rows before `MONEY_AUDIT_CLAIMS_SINCE_LEDGER` / `MONEY_AUDIT_RECEIPTS_SINCE_LEDGER` (or with `ledger IS NULL`) predate claims (#312) / receipts (#313) and are treated as legacy, not drift, for (b) and (e) only — the money-correctness invariants (a), (c), (d) always apply. `confirmedPaymentEvents` scans `MONEY_AUDIT_PAYMENT_LOOKBACK_DAYS` back by default; `MoneyAuditOptions.paymentFullScan` does an occasional unbounded scan.
+
+**The only repair.** `issueMissingReceipt` re-reads the event and its subscription inside a fresh transaction, rebuilds the `VerifiedTransfer` shape `issueReceiptInTx` needs from stored columns (never the RPC), and relies on the receipts table's unique `paymentEventId` to fail a concurrent repair safely. No repair here ever creates or updates a `Subscription`, `PaymentClaim` or `allowance_charges` row — repairs never grant access, only paperwork.
+
 ## Market correlations (#80)
 
 The trader caps correlated exposure before opening a position (5% of the bankroll, pairs with |ρ| ≥ 0.60). The correlation behind that comes from `CorrelationSnapshot`, recomputed by the monitor cron at `2,17,32,47` (just before the trader) by `computeCorrelationSnapshot`; the trading path only reads the latest snapshot (cached five minutes) and never computes inline.
