@@ -59,6 +59,15 @@ Backoff is jittered exponential, `min(CHAIN_RETRY_MAX_MS, CHAIN_RETRY_BASE_MS ×
 
 ### Transactional outbox (#35)
 
+When recovery resubmits a persisted `SIGNED` envelope and RPC returns `ERROR`,
+the worker decodes the transaction result and applies `decideResubmitRejection`
+before changing the row. `txInsufficientFee` requests a fee bump while ledger
+close time is before `maxTime`; `txBadSeq` fails only when RPC proves the
+sequence was consumed and the submission ledger is still retained. Other or
+inconclusive rejections remain parked with the decoded code in `error` for
+operator review. `txTooEarly` is parked and is never treated as expired.
+Recovery statistics expose `rejected`, `parked`, and `bumpRequested` counts.
+
 A live chain write is not atomic with anything the backend does around it: the process can die between signing and sending, or after the network accepted the envelope, and the caller would then record the wrong outcome (a market stuck `PENDING` after the treasury spent the seed, a `FAILED` trade whose shares the treasury holds). Every live write therefore persists a `chain_transactions` row and moves it through an explicit state machine with compare-and-set transitions:
 
 ```
