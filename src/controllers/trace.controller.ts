@@ -83,8 +83,6 @@ export async function listTraces(req: Request, res: Response): Promise<void> {
         marketProbability:   true,
         confidenceInterval:  true,
         verified:            true,
-        ipfsCid:             true,
-        traceHash:           true,
         onChainTraceId:      true,
         publishTxHash:       true,
         previewSources:      true,

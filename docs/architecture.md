@@ -366,6 +366,24 @@ A trace is canonicalised once (sorted keys, same rules as `agents/core/trace.ts`
 
 Publication is durable (#131). Each trace that should be on-chain gets a `trace_publications` row holding the exact document, worked by `src/jobs/trace-publication.worker.ts` every `TRACE_PUBLISH_CRON` (default 30 s):
 
+With `TRACE_CONFIDENTIAL=true`, private traces are sealed before pinning using
+the `oracledesk.trace.enc` v1 envelope in `docs/trace-format.md`. The registry
+hash commits to the envelope bytes; the plaintext SHA-256 and wrapped data key
+are stored separately. Public traces stay plaintext. `TRACE_KEKS` is a JSON
+object of key id to base64 encoded 32-byte KEK, and `TRACE_KEK_ACTIVE` selects
+the wrapping key. Keep old KEKs available until all trace keys are rewrapped
+with `scripts/rewrap-trace-keys.ts`. Free previews, trace lists, copy-trade
+responses, and public socket events never expose a CID or hash that could be
+used to retrieve a private payload. Clients with an active entitlement fetch
+the CID from the entitled trace response and obtain the data key from the
+authenticated key endpoint; x402 key release uses the same wrapped-key record.
+
+For identity safety, the indexer only links `TracePublished` events signed by
+the current agent addresses or `AGENT_PREVIOUS_PUBLIC_KEYS`. A foreign agent
+copying one of our hashes is recorded in `foreign_trace_copies`; it cannot
+verify or confirm our trace. Historical repair is run with
+`npm run repair:foreign-trace-links -- --dry-run` before execution.
+
 | Status | Meaning |
 |---|---|
 | `AWAITING_PIN` | Pin the stored payload. A missing Pinata config parks the row for an hour; other pin errors retry. |
