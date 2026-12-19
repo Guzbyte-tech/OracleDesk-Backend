@@ -235,6 +235,13 @@ export const envObjectSchema = z
     AUTH_IP_HASH_SALT: optionalString,
     // Express `trust proxy`; a comma list of hops or addresses, or "true".
     TRUST_PROXY: optionalString,
+    // ── Cookie session transport (#390) ───────────────────────────────────
+    // SESSION_COOKIE_SECURE has no schema default: loadConfig() resolves it
+    // from NODE_ENV before parsing (secure in production, permissive for
+    // local http development) unless the operator sets it explicitly.
+    SESSION_COOKIE_SECURE: z.enum(['true', 'false']).transform((v) => v === 'true'),
+    SESSION_COOKIE_SAMESITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+    SESSION_COOKIE_DOMAIN: optionalString,
     // ── Premium session device cap (#288) ────────────────────────────────
     PREMIUM_MAX_DEVICES: z.string().default('2').transform(Number)
       .pipe(z.number().int().min(1).max(20)),
@@ -1037,6 +1044,15 @@ export const envObjectSchema = z
 
 export const envSchema = envObjectSchema
   .superRefine((env, ctx) => {
+    // #390: SameSite=None cookies are dropped by browsers unless Secure is
+    // also set, so reject the combination at boot rather than shipping dead cookies.
+    if (env.SESSION_COOKIE_SAMESITE === 'none' && !env.SESSION_COOKIE_SECURE) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['SESSION_COOKIE_SAMESITE'],
+        message: 'SESSION_COOKIE_SAMESITE=none requires SESSION_COOKIE_SECURE=true',
+      });
+    }
     // ── Login signing-key rotation (#48) ──
     const currentPublic =
       env.AUTH_SIGNING_SECRET && StrKey.isValidEd25519SecretSeed(env.AUTH_SIGNING_SECRET)
@@ -1442,6 +1458,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
 
   if (resolvedEnv.CHAIN_CACHE_ENABLED === undefined) {
     resolvedEnv.CHAIN_CACHE_ENABLED = (resolvedEnv.NODE_ENV || env.NODE_ENV) === 'test' ? 'false' : 'true';
+  }
+
+  // #390: cookies are Secure by default in production, permissive otherwise
+  // so local http development keeps working. An explicit value always wins.
+  if (resolvedEnv.SESSION_COOKIE_SECURE === undefined) {
+    resolvedEnv.SESSION_COOKIE_SECURE = (resolvedEnv.NODE_ENV || env.NODE_ENV) === 'production' ? 'true' : 'false';
   }
 
   const parsed = envSchema.safeParse(resolvedEnv);

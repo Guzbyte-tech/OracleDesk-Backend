@@ -128,6 +128,35 @@ useMutation({
 });
 ```
 
+## Session transports (#390)
+
+Two credential transports are accepted: a bearer `Authorization: Bearer <jwt>`
+header (unchanged), and an httpOnly cookie, `od_session`, set by `/auth/verify`
+or `/auth/contract/verify` when the request carries `X-Session-Mode: cookie`.
+A present `Authorization` header always wins; the cookie is read only when it
+is absent — a malformed or expired bearer token is an error, never a silent
+fallback to the cookie.
+
+Cookie-authenticated, non-safe (`POST`/`PUT`/`PATCH`/`DELETE`) requests must
+carry `X-CSRF-Token` equal to the readable `od_csrf` cookie, which is an
+HMAC bound to the session's `sid`; otherwise the request is rejected with
+`403 CSRF_INVALID`. Bearer-authenticated requests are exempt — the token is
+never sent ambiently by the browser, so there is nothing for a cross-site page
+to ride.
+
+- `GET /auth/session` → `{ userId, walletAddress, expiresAt }` from either
+  transport. `401 UNAUTHORIZED` when neither is present.
+- `POST /auth/upgrade` (bearer only) → migrates a bearer session to cookies,
+  sets `od_session`/`od_csrf`, and revokes the old session id. Returns
+  `400 UPGRADE_REQUIRES_BEARER` if called with a cookie, `401 UNAUTHORIZED`
+  (never 404) for an invalid/expired bearer token.
+- `POST /auth/logout` → revokes the current session id (if any) and clears
+  both cookies. Always `204`, even for an already-expired token.
+
+SEP-7 wallet callbacks (`/sep7/*`) and the HMAC-signed `/api/v1/x402/allowance/*`
+service routes never accept the cookie; a request to those routes that carries
+`od_session` is rejected.
+
 ## Endpoints
 
 ### Health
