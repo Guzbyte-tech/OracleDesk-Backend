@@ -18,6 +18,7 @@ export const STATUS_TRANSITIONS = {
     AGREE: [], DISAGREE: [], INSUFFICIENT: [],
   },
   alertDelivery: { FAILED: ['SENT', 'FAILED'], SENT: [] },
+  marketReservation: { HELD: ['COMMITTED', 'RELEASED', 'EXPIRED'], COMMITTED: [], RELEASED: [], EXPIRED: [] },
 } as const;
 
 export type TransitionModel = keyof typeof STATUS_TRANSITIONS;
