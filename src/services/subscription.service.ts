@@ -24,6 +24,7 @@ import { DAY_MS, chargeDayFor, ledgerCloseDate, ledgerDay, utcDayKey, utcDayStar
 import { notifyUser } from '../lib/socket-auth';
 import { discoverTracePrice } from './x402-discovery.service';
 import { formatTraceVerdict } from './trace-audit.service';
+import { pruneExpiredEntitlementTokens, revokeSubscriptionEntitlements } from './entitlement/access.service';
 
 /** Daily pass price in 7-decimal USDC base units (DAILY_PASS_PRICE_RAW). */
 export const DAILY_PASS_PRICE_RAW = BigInt(config.DAILY_PASS_PRICE_RAW);
@@ -845,7 +846,13 @@ export async function recordPayment(params: {
 export async function getTracWithAccessControl(
   traceId: string,
   userId?: string,
-  entitlementAccess = false,
+  /**
+   * The access type a verified entitlement token actually carries (#437),
+   * or null when no entitlement access applies. No longer a boolean that
+   * always implied DAILY_PASS — a PER_TRACE pass's token must report
+   * PER_TRACE, not a hard-coded daily pass.
+   */
+  entitlementAccessType: 'DAILY_PASS' | 'PER_TRACE' | null = null,
 ): Promise<any> {
   const trace = await prisma.reasoningTrace.findUnique({
     where: { id: traceId },
@@ -856,8 +863,8 @@ export async function getTracWithAccessControl(
 
   // Determine access level
   let access: SubscriptionAccess = { hasAccess: false, accessType: 'FREE_PREVIEW' };
-  if (entitlementAccess) {
-    access = { hasAccess: true, accessType: 'DAILY_PASS' };
+  if (entitlementAccessType) {
+    access = { hasAccess: true, accessType: entitlementAccessType };
   } else if (userId) {
     const fullAccess = await checkAccess(userId, traceId);
     access = fullAccess;
@@ -915,16 +922,36 @@ export async function getTracWithAccessControl(
  * Called by a scheduled cron job.
  */
 export async function expireStaleSubscriptions(now = new Date()): Promise<number> {
-  const { count } = await prisma.subscription.updateMany({
-    where: {
-      status: 'ACTIVE',
-      OR: [
-        { endsAt: { lte: now } },
-        { endsAt: null, expiresAt: { lte: now } },
-      ],
-    },
-    data: { status: 'EXPIRED' },
-  });
+  const staleWhere = {
+    status: 'ACTIVE' as const,
+    OR: [
+      { endsAt: { lte: now } },
+      { endsAt: null, expiresAt: { lte: now } },
+    ],
+  };
+  // #437: ids are needed to revoke each subscription's outstanding
+  // entitlement tokens, so read them before the update instead of relying
+  // on updateMany's count alone.
+  const stale = await prisma.subscription.findMany({ where: staleWhere, select: { id: true } });
+  if (stale.length === 0) return 0;
+
+  const { count } = await prisma.subscription.updateMany({ where: staleWhere, data: { status: 'EXPIRED' } });
+
+  for (const { id } of stale) {
+    try {
+      await revokeSubscriptionEntitlements(id, 'subscription_expired', now);
+    } catch (err) {
+      logger.error({ err, subscriptionId: id }, 'Failed to revoke entitlements for an expired subscription');
+    }
+  }
+
+  // Housekeeping: drop long-expired token rows; capped well past any token's
+  // real lifetime so a clock skew between workers can never drop a live row.
+  try {
+    await pruneExpiredEntitlementTokens(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+  } catch (err) {
+    logger.warn({ err }, 'Could not prune expired entitlement tokens');
+  }
 
   if (count > 0) logger.info({ count }, 'Expired stale subscriptions');
   return count;

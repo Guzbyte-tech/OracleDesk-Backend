@@ -27,8 +27,9 @@ import {
   getPaymentIntent,
   submitPaymentIntent,
 } from '../services/payment-intent.service';
-import { getEntitlementJwks, verifyEntitlementToken, issueEntitlementToken } from '../services/entitlement/token.service';
+import { issueEntitlementToken } from '../services/entitlement/token.service';
 import { ENTITLEMENT_HEADER } from '../services/entitlement/token.service';
+import { recordIssuedEntitlement, verifyTraceEntitlement } from '../services/entitlement/access.service';
 
 const preauthorizeSchema = z.object({
   type: z.enum(['PER_TRACE', 'DAILY_PASS']).default('DAILY_PASS'),
@@ -123,17 +124,29 @@ export async function getTrace(req: Request, res: Response): Promise<void> {
   const id = String(req.params.id);
   const userId = req.user?.userId;
   const entitlement = req.get(ENTITLEMENT_HEADER);
-  let entitlementAccess = false;
+  let entitlementAccessType: 'DAILY_PASS' | 'PER_TRACE' | null = null;
+  let bearerOnlyEntitlement = false;
   if (entitlement) {
-    const verified = await verifyEntitlementToken({
-      token: entitlement,
-      jwks: getEntitlementJwks(),
-      audience: config.X402_ENTITLEMENT_AUDIENCE,
-      traceId: id,
-    });
-    entitlementAccess = verified.valid;
+    // #437: entitlement access now goes only through verifyTraceEntitlement,
+    // which enforces revocation (isRevoked) and subject binding — a
+    // presented but invalid/foreign-subject/revoked token never upgrades
+    // access. The failure reason is surfaced on a response header so
+    // clients can drop dead tokens, never in the body.
+    const result = await verifyTraceEntitlement(entitlement, id, userId ? { userId } : undefined);
+    if (result.ok) {
+      entitlementAccessType = result.accessType;
+      bearerOnlyEntitlement = !userId;
+    } else {
+      res.setHeader('X-OracleDesk-Entitlement-Status', result.reason);
+      logger.info({ traceId: id, reason: result.reason }, 'Entitlement token rejected');
+    }
   }
-  const trace = await getTracWithAccessControl(id, userId, entitlementAccess);
+  const trace = await getTracWithAccessControl(id, userId, entitlementAccessType);
+  // A CDN must never cache a bearer-only entitled read as shared content
+  // (#437): the cachePolicy below only looks at the Authorization header,
+  // so force personalised caching here when access came from the
+  // entitlement header without a logged-in user.
+  if (bearerOnlyEntitlement) res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
   sendSuccess(res, trace);
 }
 
@@ -188,14 +201,27 @@ export async function unlockTrace(req: Request, res: Response): Promise<void> {
   });
 
   const trace = await getTracWithAccessControl(traceId, req.user.userId).catch(() => null);
-  const entitlement = trace
-    ? issueEntitlementToken({
-        subject: req.user.userId,
-        traceId,
-        onChainTraceId: trace.onChainTraceId ?? null,
-        expiresAt: subscription.endsAt ?? subscription.expiresAt,
-      })
-    : null;
+  let entitlement = null;
+  if (trace) {
+    const issued = issueEntitlementToken({
+      subject: req.user.userId,
+      traceId,
+      onChainTraceId: trace.onChainTraceId ?? null,
+      expiresAt: subscription.endsAt ?? subscription.expiresAt,
+    });
+    // #437: persist the token against its subscription before returning it.
+    // The money has already moved (recordPayment above), so a persistence
+    // failure must not undo the purchase — it only withholds this token;
+    // the pass itself still grants access through checkAccess().
+    await recordIssuedEntitlement({
+      jti: issued.jti,
+      userId: req.user.userId,
+      subscriptionId: subscription.id,
+      traceId,
+      expiresAt: issued.expiresAt,
+    });
+    entitlement = issued;
+  }
   sendSuccess(res, { subscription: toSubscriptionDto(subscription), trace, entitlement }, 201);
 }
 
