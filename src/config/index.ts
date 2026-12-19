@@ -983,6 +983,15 @@ export const envObjectSchema = z
       .pipe(z.number().int().min(0)),
     MONEY_AUDIT_MAX_RPC_CALLS: z.string().default('200').transform(Number)
       .pipe(z.number().int().min(0)),
+    // #435: payment rows before these ledgers have no claims/receipts at
+    // all; without the cut-over, the first run would bury real findings
+    // under thousands of legacy ones.
+    MONEY_AUDIT_CLAIMS_SINCE_LEDGER: z.string().default('0').transform(Number)
+      .pipe(z.number().int().nonnegative()),
+    MONEY_AUDIT_RECEIPTS_SINCE_LEDGER: z.string().default('0').transform(Number)
+      .pipe(z.number().int().nonnegative()),
+    MONEY_AUDIT_PAYMENT_LOOKBACK_DAYS: z.string().default('30').transform(Number)
+      .pipe(z.number().int().positive()),
 
     // ── Copy Trading (Issue #151, #294) ───────────────────────────────────
     COPY_TRADE_TTL_MINUTES: z.string().default('30').transform(Number),
