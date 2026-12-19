@@ -15,10 +15,9 @@ export interface ThrottleOptions {
 
 export interface MarketPricePayload {
   onChainMarketId: string;
-  /** Database id when known, otherwise `chain:<onChainMarketId>` (never null). */
-  marketId: string;
-  /** False when `marketId` is the chain placeholder (#413). */
-  marketKnown: boolean;
+  marketId: string | null;
+  /** Set on emit: false when `marketId` is the `chain:<onChainMarketId>` placeholder (#413). */
+  marketKnown?: boolean;
   priceYesBps: number;
   ledger: number;
   eventId: string;
