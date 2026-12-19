@@ -1,3 +1,4 @@
+import { resyncRequired } from './lib/socket-payloads';
 import http from 'http';
 import { Server } from 'socket.io';
 import { Keypair } from '@stellar/stellar-sdk';
@@ -249,10 +250,7 @@ async function bootstrap(): Promise<void> {
       io.adapter(streamAdapter.adapter);
       stopStreamMonitor = startSocketStreamMonitor(streamAdapter.monitor, {
         onResync: (snapshot) => {
-          activeIo.emit('RESYNC_REQUIRED', {
-            reason: 'STREAM_GAP',
-            offset: snapshot.offset,
-          });
+          activeIo.emit('RESYNC_REQUIRED', resyncRequired({ offset: snapshot.offset }));
         },
       });
     } else {
