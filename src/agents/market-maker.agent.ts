@@ -273,6 +273,8 @@ export async function runMarketMakerCycle(
       return null;
     }
     const reservationId = reservation.reservationId;
+    // Set once the market transaction commits the reservation (#493).
+    let committed = false;
 
     // The rest of the cycle must release the reservation on any non-creating exit.
     try {
@@ -343,6 +345,7 @@ export async function runMarketMakerCycle(
         market = await tx.market.update({ where: { id: created.id }, data: { seedPolicy: seedPolicy as object } });
         await commitReservation(reservationId, market!.id, tx);
       });
+      committed = true;
       market = market!;
       createdMarketId = market.id;
       await recordDecision({
@@ -438,8 +441,9 @@ export async function runMarketMakerCycle(
       onChainMarketId: onChainMarketId?.toString() ?? null,
     };
     } catch (innerErr) {
-      // Any exit before market creation releases the reservation.
-      await releaseReservation(reservationId, String(innerErr)).catch(() => {});
+      // Release only a reservation that never became a market. Once committed,
+      // the market exists and later failures must not flip the row to RELEASED.
+      if (!committed) await releaseReservation(reservationId, String(innerErr)).catch(() => {});
       throw innerErr;
     }
   } catch (err) {
