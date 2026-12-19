@@ -826,12 +826,17 @@ export async function recordPayment(params: {
   );
   // Only after the transaction committed: a rolled-back payment must not be announced.
   // The idempotent re-submit paths above return earlier and never reach this.
+  // Frontend contract (#413): status, paymentId, lowercase txHash and ISO dates are required.
+  const expiresAt = subscription.endsAt ?? subscription.expiresAt;
   notifyUser(userId, 'PAYMENT_CONFIRMED', {
+    status: 'CONFIRMED',
+    paymentId: subscription.id,
     subscriptionId: subscription.id,
     type,
-    txHash,
+    txHash: txHash.toLowerCase(),
     amountRaw: transfer.amount.toString(),
-    expiresAt: subscription.endsAt ?? subscription.expiresAt,
+    confirmedAt: new Date().toISOString(),
+    ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
   });
   return subscription;
 }
