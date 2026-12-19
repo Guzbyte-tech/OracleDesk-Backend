@@ -371,6 +371,15 @@ export const envObjectSchema = z
     // safe backwards-compatible fallback.
     AGENT_MAKER_SECRET_KEY: optionalString,
     AGENT_TRADER_SECRET_KEY: optionalString,
+    /** Comma-separated retired G... agent public keys still accepted as ours for historical indexing. */
+    AGENT_PREVIOUS_PUBLIC_KEYS: z.string().default('').transform((v, ctx) => {
+      const keys = v.split(',').map((key) => key.trim()).filter(Boolean);
+      if (keys.some((key) => !StrKey.isValidEd25519PublicKey(key))) {
+        ctx.addIssue({ code: 'custom', message: 'must be a comma-separated list of valid Stellar G... public keys' });
+        return z.NEVER;
+      }
+      return keys;
+    }),
 
     // ── Source-account sequencing (#36) ───────────────────────────────────
     // Live writes take a fenced per-account lock in Redis before allocating a
