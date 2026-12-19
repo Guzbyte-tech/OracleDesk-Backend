@@ -644,6 +644,16 @@ export async function settleVerifiedTransfer(
     },
   });
 
+  // #438: records the verdict stored at purchase time (no live RPC check
+  // inside this transaction — the stored column is enough to later tell a
+  // purchase made before a flag from one made after it; a future refund
+  // issue reads this).
+  let verdictAtPurchase: string | null = null;
+  if (traceId) {
+    const traceRow = await tx.reasoningTrace.findUnique({ where: { id: traceId }, select: { verdict: true } });
+    verdictAtPurchase = traceRow?.verdict ?? 'UNKNOWN';
+  }
+
   const paymentEvent = await tx.paymentEvent.create({
     data: {
       userId,
@@ -672,6 +682,7 @@ export async function settleVerifiedTransfer(
         perTraceExceeded: allowance.perTraceExceeded,
         allowanceDay: utcDayKey(allowance.day),
         allowanceDayInferred: charge.inferred,
+        ...(verdictAtPurchase !== null ? { verdictAtPurchase } : {}),
       } as any,
     },
   });
@@ -875,8 +886,53 @@ export async function getTracWithAccessControl(
     : null;
   const verdict = formatTraceVerdict(trace as any);
 
+  // #438: a verdict no older than TRACE_SALE_VERDICT_MAX_AGE_SECS decides
+  // whether this trace may still be sold/served as premium content, so a
+  // stale stored VALID cannot sell a trace flagged minutes ago.
+  const { resolveTraceSale } = await import('./trace-sale-policy');
+  const sale = await resolveTraceSale(trace as any);
+  const withdrawn = sale.action.kind === 'refuse';
+  const saleWarning = sale.action.kind === 'sell' && sale.action.warn;
+
   if (access.hasAccess) {
-    return { ...trace, audit, verdict, accessLevel: access.accessType };
+    return { ...trace, audit, verdict, accessLevel: access.accessType, withdrawn, saleWarning };
+  }
+
+  if (withdrawn) {
+    // Refused: no per-trace price or x402 requirements, and no discovery
+    // call — the daily pass offer stays since the pass is global.
+    const dailyPass = await currentPrice();
+    const nextPrice = await upcomingChange();
+    return {
+      id:                  trace.id,
+      marketId:            trace.marketId,
+      market:              trace.market,
+      agentType:           trace.agentType,
+      decisionType:        trace.decisionType,
+      probabilityEstimate: trace.probabilityEstimate,
+      marketProbability:   trace.marketProbability,
+      edge:                trace.edge,
+      confidenceInterval:  trace.confidenceInterval,
+      sourcesUsed:         trace.previewSources,
+      provenance:          { summary: summarizeProvenance(trace.provenance) },
+      verified:            trace.verified,
+      audit,
+      verdict,
+      onChainTraceId:      trace.onChainTraceId,
+      createdAt:           trace.createdAt,
+      accessLevel:         'FREE_PREVIEW',
+      lockedFields:        ['fullSources', 'hedgeConditions', 'hedgePredicates', 'betFraction', 'betSizeUsdc', 'provenance.llm', 'provenance.generator'],
+      sale: { status: 'BLOCKED', reason: sale.verdict.kind, verdict: sale.verdict },
+      unlockPriceRaw:      null,
+      unlockPrice:         null,
+      unlockPriceStatus:   'blocked',
+      paymentRequirements: null,
+      dailyPassPriceRaw:   dailyPass.dailyPassPriceRaw.toString(),
+      dailyPassPrice:      formatScheduledPrice(dailyPass.dailyPassPriceRaw),
+      dailyPassCoversTrace: false,
+      priceScheduleVersion: dailyPass.version,
+      nextPriceChange: nextPrice?.effectiveAt ?? null,
+    };
   }
 
   const dailyPass = await currentPrice();

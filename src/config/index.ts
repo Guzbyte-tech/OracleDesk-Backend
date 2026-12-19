@@ -900,6 +900,11 @@ export const envObjectSchema = z
     TRACE_AUDIT_VERDICT_RPC_SHARE: z.string().default('0.3').transform(Number).pipe(z.number().gt(0).lte(1)),
     TRACE_VERDICT_CRON: z.string().default('*/10 * * * *'),
     TRACE_VERDICT_MAX_RPC: z.string().default('100').transform(Number).pipe(z.number().int().min(1)),
+    // ── Trace sale policy (#438) ──────────────────────────────────────────
+    // JSON string matching the x402 VerdictPolicy format; validated below.
+    TRACE_SALE_POLICY: optionalString,
+    TRACE_SALE_VERDICT_MAX_AGE_SECS: z.string().default('300').transform(Number)
+      .pipe(z.number().int().min(0)),
 
     // ── Trace publication queue (Issue #131) ──────────────────────────────
     TRACE_PUBLISH_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
@@ -1052,6 +1057,22 @@ export const envSchema = envObjectSchema
         path: ['SESSION_COOKIE_SAMESITE'],
         message: 'SESSION_COOKIE_SAMESITE=none requires SESSION_COOKIE_SECURE=true',
       });
+    }
+    // #438: fail boot loudly on a malformed/invalid TRACE_SALE_POLICY rather
+    // than silently falling back to the default and selling what it meant to refuse.
+    if (env.TRACE_SALE_POLICY) {
+      try {
+        // Imported lazily to avoid a require cycle with trace-audit.service.
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { loadTraceSalePolicy } = require('../services/trace-sale-policy') as typeof import('../services/trace-sale-policy');
+        loadTraceSalePolicy(env.TRACE_SALE_POLICY);
+      } catch (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['TRACE_SALE_POLICY'],
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     // ── Login signing-key rotation (#48) ──
     const currentPublic =

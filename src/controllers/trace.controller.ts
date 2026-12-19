@@ -147,6 +147,8 @@ export async function getTrace(req: Request, res: Response): Promise<void> {
   // so force personalised caching here when access came from the
   // entitlement header without a logged-in user.
   if (bearerOnlyEntitlement) res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+  // #438: surface the verdict behind withdrawn/sale decisions on every read.
+  if (trace?.verdict?.kind) res.setHeader('X-OracleDesk-Trace-Verdict', trace.verdict.kind);
   sendSuccess(res, trace);
 }
 
@@ -201,8 +203,12 @@ export async function unlockTrace(req: Request, res: Response): Promise<void> {
   });
 
   const trace = await getTracWithAccessControl(traceId, req.user.userId).catch(() => null);
+  // #438: the pass has already been recorded above and must never be
+  // refused after that point — a 4xx here would invite a retry the claim
+  // lock turns into a replay. A refused trace simply gets no entitlement.
+  const traceSale = trace ? { status: trace.withdrawn ? 'BLOCKED' : 'OK', reason: trace.verdict?.kind ?? null } : null;
   let entitlement = null;
-  if (trace) {
+  if (trace && !trace.withdrawn) {
     const issued = issueEntitlementToken({
       subject: req.user.userId,
       traceId,
@@ -222,7 +228,7 @@ export async function unlockTrace(req: Request, res: Response): Promise<void> {
     });
     entitlement = issued;
   }
-  sendSuccess(res, { subscription: toSubscriptionDto(subscription), trace, entitlement }, 201);
+  sendSuccess(res, { subscription: toSubscriptionDto(subscription), trace, entitlement, traceSale }, 201);
 }
 
 type AllowanceAmount = { ok: true; value: bigint; deprecated: boolean } | { ok: false; message: string };
@@ -407,6 +413,30 @@ export async function getTraceKey(req: Request, res: Response): Promise<void> {
   if (!access.hasAccess) {
     sendError(res, 403, 'FORBIDDEN', 'Active pass or subscription required to access trace key');
     return;
+  }
+
+  // #438: a trace whose on-chain verdict is flagged/revoked/hash-mismatched
+  // never releases its data key, even to an existing pass holder — the
+  // sealed content is the premium product; only plaintext metadata (served
+  // by getTrace, marked withdrawn) stays readable for audit.
+  const traceForSale = await prisma.reasoningTrace.findUnique({
+    where: { id: traceId },
+    select: {
+      id: true, onChainTraceId: true, traceHash: true, agentWallet: true,
+      verdict: true, verdictReason: true, verdictEffectiveFrom: true, verdictCheckedAt: true, verdictVersion: true,
+    },
+  });
+  if (traceForSale) {
+    const { resolveTraceSale } = await import('../services/trace-sale-policy');
+    const { verdict, action } = await resolveTraceSale(traceForSale as any);
+    if (action.kind === 'refuse') {
+      logger.warn({ traceId, userId: req.user.userId, verdict: verdict.kind }, 'Trace key release refused by sale policy');
+      const code = verdict.kind === 'HASH_MISMATCH' ? 'TRACE_HASH_MISMATCH'
+        : action.status === 503 ? 'TRACE_VERDICT_UNAVAILABLE'
+        : 'TRACE_WITHDRAWN';
+      sendError(res, action.status, code, 'This trace is no longer available for release');
+      return;
+    }
   }
 
   const traceKey = await prisma.traceKey.findUnique({
