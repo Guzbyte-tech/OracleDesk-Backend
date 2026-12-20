@@ -342,6 +342,7 @@ export const envObjectSchema = z
     PAYMENT_INTENT_MAX_OPEN: z.string().default('3').transform(Number)
       .pipe(z.number().int().min(1).max(100)),
     PAYMENT_INTENT_CONFIRM_ENABLED: boolDefault('true'),
+    PAYMENT_INTENT_MUXED_ENABLED: boolDefault('false'),
     // Six-field cron (seconds field). Each tick is bounded by the batch size.
     PAYMENT_INTENT_CONFIRM_CRON: z.string().default('*/20 * * * * *'),
     PAYMENT_INTENT_CONFIRM_BATCH: z.string().default('20').transform(Number)
@@ -1037,6 +1038,12 @@ export const envObjectSchema = z
 
 export const envSchema = envObjectSchema
   .superRefine((env, ctx) => {
+    if (env.PAYMENT_INTENT_MUXED_ENABLED) {
+      const recipient = env.PAYMENTS_RECIPIENT;
+      if (!recipient || !StrKey.isValidEd25519PublicKey(recipient)) {
+        ctx.addIssue({ code: 'custom', path: ['PAYMENT_INTENT_MUXED_ENABLED'], message: 'requires a G… PAYMENTS_RECIPIENT' });
+      }
+    }
     // ── Login signing-key rotation (#48) ──
     const currentPublic =
       env.AUTH_SIGNING_SECRET && StrKey.isValidEd25519SecretSeed(env.AUTH_SIGNING_SECRET)

@@ -59,6 +59,7 @@ enum CopyTradeStatus {
   FAILED
   CANCELLED
   EXPIRED
+  UNVERIFIED
 }
 
 enum PositionStatus {
@@ -864,6 +865,8 @@ model CopyTrade {
   confirmedAt          DateTime?
   failureCode          String?
   verificationAttempts Int             @default(0)
+  notifiedAt           DateTime?
+  sweepLeaseUntil      DateTime?
   expiresAt            DateTime?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
@@ -1819,6 +1822,8 @@ model PaymentIntent {
   token                String
   memo                 String              @unique
   nonce                String              @unique
+  muxedId              String?             @unique
+  muxedRecipient       String?
   txHash               String?             @unique
   subscriptionId       String?             @unique
   paymentEventId       String?             @unique

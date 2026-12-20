@@ -536,7 +536,8 @@ export function evaluateTransfer(
     const directMuxed = direct ? parseMuxed(direct.rawFrom) : null;
     const fromProves = directMuxed != null && directMuxed.base === expected.from && directMuxed.id === expected.subId;
     const sourceProves = facts.txSource.muxed && facts.txSource.base === expected.from && facts.txSource.id === expected.subId;
-    const eventProves = matching.some((t) => t.toMuxedId === expected.subId);
+    const eventProves = matching.some((t) => t.toMuxedId === expected.subId &&
+      t.toMuxedId != null && (BigInt(t.toMuxedId) & (1n << 63n)) === 0n);
     if (!fromProves && !sourceProves && !eventProves) {
       throw fail('PAYMENT_SUBACCOUNT_UNPROVEN', 'The payment does not prove this muxed sub-account');
     }
