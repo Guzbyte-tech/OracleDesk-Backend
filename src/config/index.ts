@@ -422,6 +422,9 @@ export const envObjectSchema = z
     // means the agent account is the only signer.
     RESOLUTION_SIGNERS: commaList(stellarAccount),
     RESOLUTION_THRESHOLD: z.string().default('1').transform(Number),
+    RESOLUTION_CONTROLLED_KEYS: commaList(stellarAccount).default([]),
+    RESOLUTION_MIN_INDEPENDENT_SIGNERS: z.string().default('2').transform(Number).pipe(z.number().int().min(0)),
+    RESOLUTION_ALLOW_AGENT_RESOLVER: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
     RESOLUTION_DISPUTE_WINDOW_SECS: z.string().default('86400').transform(Number),
 
     // ── Evidence-backed attestation (#88) ─────────────────────────────────
@@ -1179,6 +1182,12 @@ export const envSchema = envObjectSchema
       }
     }
     if (env.CHAIN_EXECUTION_MODE === 'live') {
+      if (env.RESOLUTION_SIGNERS.length > 0 && (env.RESOLUTION_THRESHOLD < 1 || env.RESOLUTION_THRESHOLD > env.RESOLUTION_SIGNERS.length)) {
+        ctx.addIssue({ code: 'custom', path: ['RESOLUTION_THRESHOLD'], message: 'must be between 1 and the configured signer count' });
+      }
+      if (env.RESOLUTION_ALLOW_AGENT_RESOLVER && env.NODE_ENV === 'production') {
+        ctx.addIssue({ code: 'custom', path: ['RESOLUTION_ALLOW_AGENT_RESOLVER'], message: 'is not allowed in production' });
+      }
       if (env.CORROBORATION_MODE !== 'enforce' && !env.CORROBORATION_ALLOW_OBSERVE_LIVE) {
         ctx.addIssue({
           code: 'custom',

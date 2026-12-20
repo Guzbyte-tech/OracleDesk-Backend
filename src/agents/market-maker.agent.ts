@@ -117,7 +117,7 @@ export async function runMarketMakerCycle(
     let proposalProvenance;
     let groundingSignals;
     try {
-      ({ proposal, provenance: proposalProvenance, groundingSignals } = await generateMarketQuestion(signals, genCtx));
+      ({ proposal, provenance: proposalProvenance, groundingSignals } = await generateMarketQuestion(signals, genCtx, { signal }));
     } catch (err) {
       if (err instanceof LlmBudgetExceeded) {
         await recordDecision({
@@ -136,6 +136,10 @@ export async function runMarketMakerCycle(
           }).catch(() => {});
         }
         logger.warn({ priority }, 'Market Maker Agent: LLM budget exhausted — skipping cycle');
+        return null;
+      }
+      if (signal.aborted) {
+        await recordDecision({ kind: 'MARKET_SKIP', reasonCode: 'LLM_ABORTED' as any, inputs: { priority }, outcome: { status: 'SKIPPED' } });
         return null;
       }
       logger.error({ err }, 'Market Maker Agent: market generation failed');
@@ -396,6 +400,7 @@ export async function runMarketMakerCycle(
     }, { purpose: priority === 'admin' ? 'admin_trace_hedge' : 'trace_hedge', priority }, {
       // Who proposed the market comes first in the trace's provenance (#66).
       upstreamProvenance: [proposalProvenance],
+      signal,
     });
 
     signal.throwIfAborted();

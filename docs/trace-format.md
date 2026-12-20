@@ -185,3 +185,12 @@ refuses to release the data key (`451 TRACE_WITHDRAWN` for `FLAGGED`/
 `AGENT_REVOKED_AFTER`, `409 TRACE_HASH_MISMATCH` for `HASH_MISMATCH`).
 `POST /traces/:id/unlock` always records the pass payment even for a refused
 trace (the USDC transfer has already landed) but issues no entitlement token.
+
+## Trace document families
+
+Backend traces use the `oracledesk.trace` discriminator and the backend v1/v2
+schemas. agentd v2 traces use `oracledesk.agentd.trace`; older agentd v2
+documents without `kind` are recognized from the `agent`, `reasoning`, and
+`timestamp` shape. Consumers must classify by discriminator and shape because
+both families use `schemaVersion: 2`. The backend schema endpoint publishes
+both families separately.
