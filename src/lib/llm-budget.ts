@@ -99,6 +99,14 @@ export interface Usage {
   model: string;
 }
 
+/** Provider error with usage metadata captured before response parsing failed. */
+export class LlmUsageError extends Error {
+  constructor(readonly original: unknown, readonly usage: Usage) {
+    super(original instanceof Error ? original.message : String(original));
+    this.name = 'LlmUsageError';
+  }
+}
+
 export interface Lease {
   id: string;
   provider: Provider;

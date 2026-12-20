@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { Account, MuxedAccount, StrKey } from '@stellar/stellar-sdk';
 import {
   PaymentEventStatus,
   PaymentEventType,
@@ -27,6 +28,7 @@ import { currentPrice } from './pricing';
 import { verifyUsdcTransfer, VerifiedTransfer } from './payment-verification.service';
 
 export interface PaymentIntentView {
+  instructions: { recipient: string; amountRaw: string; memo: { type: 'text'; value: string }; muxedRecipient: string | null; preferred: 'memo' | 'muxed' };
   id: string;
   status: PaymentIntentStatus;
   type: SubscriptionType;
@@ -54,6 +56,13 @@ function view(intent: any): PaymentIntentView {
   return {
     ...intent,
     amountRaw: intent.amountRaw.toString(),
+    instructions: {
+      recipient: intent.recipient,
+      amountRaw: intent.amountRaw.toString(),
+      memo: { type: 'text', value: intent.memo },
+      muxedRecipient: intent.muxedRecipient ?? null,
+      preferred: intent.muxedRecipient ? 'muxed' : 'memo',
+    },
     overpaymentRaw: intent.overpaymentRaw?.toString() ?? null,
     underpaymentRaw: intent.underpaymentRaw?.toString() ?? null,
   };
@@ -94,6 +103,12 @@ export async function createPaymentIntent(userId: string, walletAddress: string)
       priceScheduleVersion: quote.version,
       currency: SettlementCurrency.USDC,
       recipient: PAYMENTS_RECIPIENT,
+      ...(config.PAYMENT_INTENT_MUXED_ENABLED && StrKey.isValidEd25519PublicKey(PAYMENTS_RECIPIENT)
+        ? (() => {
+            const muxedId = (BigInt(`0x${randomBytes(8).toString('hex')}`) | (1n << 63n)).toString();
+            return { muxedId, muxedRecipient: new MuxedAccount(new Account(PAYMENTS_RECIPIENT, '0'), muxedId).accountId() };
+          })()
+        : {}),
       token: CONTRACTS.usdc,
       memo,
       nonce,

@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config';
+import { getRedis } from '../lib/redis';
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
 import { sendSuccess, sendError, parsePagination, buildPaginationMeta } from '../utils/response.util';
@@ -396,8 +397,6 @@ export async function submitIntent(req: Request, res: Response): Promise<void> {
 
 // Restored from #154 (0fbe386); dropped by the 3756171 merge.
 
-const usedNonces = new Set<string>();
-
 /**
  * GET /traces/:id/key
  * Returns decryption key for entitled users (daily pass / subscription).
@@ -486,15 +485,6 @@ export async function releaseTraceKeyInternal(req: Request, res: Response): Prom
     return;
   }
 
-  if (usedNonces.has(nonce)) {
-    sendError(res, 401, 'REPLAYED_NONCE', 'Nonce has already been used');
-    return;
-  }
-  usedNonces.add(nonce);
-  if (usedNonces.size > 10000) {
-    usedNonces.clear();
-  }
-
   const onChainTraceId = String(req.params.onChainTraceId);
   const expectedSig = crypto
     .createHmac('sha256', secret)
@@ -503,6 +493,19 @@ export async function releaseTraceKeyInternal(req: Request, res: Response): Prom
 
   if (signature.toLowerCase() !== expectedSig.toLowerCase()) {
     sendError(res, 401, 'INVALID_SIGNATURE', 'HMAC signature verification failed');
+    return;
+  }
+
+  // Shared, expiring replay protection across backend instances. Fail closed
+  // if Redis cannot establish the nonce claim.
+  try {
+    const claimed = await getRedis().set(`x402:key-release:nonce:${nonce}`, '1', 'EX', 300, 'NX');
+    if (claimed !== 'OK') {
+      sendError(res, 401, 'REPLAYED_NONCE', 'Nonce has already been used');
+      return;
+    }
+  } catch {
+    sendError(res, 503, 'AUTH_UNAVAILABLE', 'Key release replay protection is unavailable');
     return;
   }
 

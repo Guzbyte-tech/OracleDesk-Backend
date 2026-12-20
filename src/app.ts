@@ -27,6 +27,7 @@ import { createHealthRouter } from './routes/health.routes';
 import { health } from './services/health.service';
 import { isAllowedOrigin, socketMetrics } from './lib/socket-limits';
 import { captureRawBody } from './middlewares/service-auth.middleware';
+import internalRoutes from './routes/internal.routes';
 
 const app = express();
 
@@ -160,6 +161,8 @@ app.use('/sep7', sep7Router);
 
 // ─── API Routes ───
 app.use('/api/v1', router);
+// x402 key release is an internal HMAC-authenticated integration surface.
+app.use('/api/v1/x402/internal', internalRoutes);
 
 // ─── 404 Handler ───
 app.use((_req, res) => {
