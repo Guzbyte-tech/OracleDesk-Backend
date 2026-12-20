@@ -84,7 +84,17 @@ app.use(cors({
   },
   credentials: true,
   // #123: let browsers send Idempotency-Key and read Idempotent-Replayed.
-  allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'If-None-Match'],
+  // #390: cookie-mode frontend sends these on every request/preflight.
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'Idempotency-Key',
+    'If-None-Match',
+    'X-CSRF-Token',
+    'X-Session-Mode',
+    'X-Challenge-Hash',
+    'traceparent',
+  ],
   exposedHeaders: ['Idempotent-Replayed', 'Retry-After', 'X-Request-Id', 'ETag'],
 }));
 

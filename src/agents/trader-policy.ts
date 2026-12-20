@@ -322,7 +322,7 @@ export async function analyzeMarket(
       yesBps: decisionPriceResult.yesBps.toString(),
     };
 
-    const forecast = await env.forecast(market, signals);
+    const forecast = await env.forecast(market, signals, signal);
     opts.explain?.step({ step: 'FORECAST', p: forecast?.p ?? 0, ci: forecast?.ci ?? { lower: 0, upper: 0 }, available: Boolean(forecast) });
     if (!forecast) {
       await recordDecision({

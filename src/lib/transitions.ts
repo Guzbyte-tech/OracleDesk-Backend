@@ -24,6 +24,7 @@ export const STATUS_TRANSITIONS = {
     EXPIRED: ['EXECUTED'], UNVERIFIED: ['EXECUTED', 'FAILED'],
     EXECUTED: [], FAILED: [], CANCELLED: [],
   },
+  marketReservation: { HELD: ['COMMITTED', 'RELEASED', 'EXPIRED'], COMMITTED: [], RELEASED: [], EXPIRED: [] },
 } as const;
 
 export type TransitionModel = keyof typeof STATUS_TRANSITIONS;

@@ -160,6 +160,8 @@ enum TraceAuditStatus {
   /// Our trace hash was published on-chain by an agent that is not ours (#488).
   FOREIGN_COPY
   ARCHIVED
+  FOREIGN_RUNTIME
+  SCHEMA_INVALID
 }
 
 /// Governance verdict returned by reasoning-registry `trace_verdict` (#306).
@@ -229,6 +231,7 @@ enum FinalitySource {
 model Market {
   id                   String                      @id @default(uuid())
   question             String
+  dedupTokens          String[]                    @default([])
   category             MarketCategory
   status               MarketStatus                @default(PENDING)
   settlementCurrency   SettlementCurrency          @default(USDC)
@@ -266,6 +269,7 @@ model Market {
   resolutionHash       String?
   /// Revealed preimage of resolutionHash, kept so it can be registered with the resolver.
   resolutionSpec       Json?
+  resolverPolicy       Json?
   /// Seed policy inputs, bounds, binding constraint and expected LP loss (#82).
   seedPolicy           Json?
   /// Highest ledger whose chain state this row reflects; guards writes from the indexer and the reconciler (#83).
@@ -408,6 +412,8 @@ model MarketGenerationRun {
   nextAttemptAt DateTime?
   lockedBy      String?
   lockedUntil   DateTime?
+  fence         Int                @default(0)
+  cycleId       String?
   inputs        Json?
   outputs       Json               @default("{}")
   marketId      String?            @unique
@@ -419,6 +425,24 @@ model MarketGenerationRun {
 
   @@index([state, nextAttemptAt])
   @@map("market_generation_runs")
+}
+
+model MarketReservation {
+  id              String   @id
+  cycleId         String
+  question        String
+  questionKey     String
+  category        MarketCategory
+  expiryTimestamp DateTime
+  embeddingModel  String?
+  embeddingVector Json?
+  status          String
+  marketId        String?  @unique
+  leaseUntil      DateTime
+  createdAt       DateTime @default(now())
+
+  @@index([status, leaseUntil])
+  @@map("market_reservations")
 }
 
 /// Individual trade executed by the Trader Agent
@@ -711,6 +735,8 @@ model ReasoningTrace {
   hedgePredicates      Json?
   /// TraceProvenance embedded in the pinned payload (#66). Null for older traces.
   provenance           Json?
+  schemaFamily         String?
+  schemaVersion        Int?
   agentWallet          String?
   signature            String?
   ipfsCid              String?
@@ -1402,6 +1428,8 @@ model TraceAudit {
   onChainHash     String?
   computedHash    String?
   status          TraceAuditStatus
+  schemaFamily    String?
+  schemaVersion   Int?
   detail          Json?
   runId           String
   checkedAt       DateTime         @default(now())

@@ -28,6 +28,8 @@ import { publishTrace, ExpiredError, ChainPendingError } from '../services/chain
 import { ChainError } from '../services/stellar/errors';
 import { AgentPausedError } from '../services/agent-controls.service';
 import { agentSigner } from '../services/stellar/clients';
+import { classifyTraceDoc } from '../schemas/trace-classify';
+import { canonicalBytes } from '../utils/hash.util';
 import { defaultRegistryReader, type RegistryReader } from '../services/trace-audit.service';
 import { config as appConfig } from '../config';
 import { loadKeks, sealTrace, type TracePublicPart } from '../services/trace-crypto.service';
@@ -270,6 +272,10 @@ async function advance(row: PublicationRow, ctx: Ctx): Promise<Advance> {
         });
         let pinPayload = payload;
         let sealed: ReturnType<typeof sealTrace> | null = null;
+        const classification = classifyTraceDoc(canonicalBytes(payload));
+        if (classification.family !== 'backend' || !classification.valid) {
+          throw new AppError(422, 'TRACE_SCHEMA_INVALID', 'Only valid backend trace documents can be pinned', { issues: classification.issues, family: classification.family, version: classification.version });
+        }
         // Private traces are premium. Public traces remain plaintext by design.
         if (appConfig.TRACE_CONFIDENTIAL && trace && !trace.isPublic && trace.contentMode !== 'SEALED_V1') {
           const keks = loadKeks(appConfig);

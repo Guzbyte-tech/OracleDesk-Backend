@@ -47,6 +47,7 @@ import {
   setLlmModelDemotion,
   listForeignTraceCopies,
   acknowledgeForeignTraceCopy,
+  revokeSubscription,
 } from '../controllers/admin.controller';
 
 const router = Router();
@@ -108,6 +109,12 @@ router.get('/llm/canary', requirePermission('admin.read'), getLlmCanary);
 router.post('/llm/canary/demotion', requirePermission('agents.manage'), requireStepUp, setLlmModelDemotion);
 router.get('/trace-audit/foreign-copies', requirePermission('admin.read'), listForeignTraceCopies);
 router.post('/trace-audit/foreign-copies/:id/ack', requirePermission('admin.read'), requireStepUp, acknowledgeForeignTraceCopy);
+
+// #437: revokes a subscription and every unexpired entitlement token issued
+// against it. requirePermission + requireStepUp match the other refund.*
+// actions; idempotent() plus the conditional ACTIVE->REVOKED update make a
+// double click revoke exactly once.
+router.post('/subscriptions/:id/revoke', requirePermission('refund.approve'), requireStepUp, idempotent(), revokeSubscription);
 
 // Portfolio risk snapshots (#280)
 import { getRiskPortfolio, getRiskPortfolioHistory, runRiskPortfolio } from '../controllers/risk.controller';

@@ -486,7 +486,7 @@ export async function record(
 }
 
 export interface Classified {
-  outcome: 'error' | 'quota';
+  outcome: 'error' | 'quota' | 'aborted';
   options?: RecordOptions;
 }
 
@@ -506,10 +506,11 @@ export async function withLease<T>(
   try {
     result = await fn(lease);
   } catch (err) {
-    const original = err instanceof LlmUsageError ? err.original : err;
-    const c = opts.classify?.(original) ?? { outcome: 'error' as const };
-    await record(lease, err instanceof LlmUsageError ? err.usage : null, c.outcome, c.options);
-    throw original;
+    const c: Classified = opts.signal?.aborted
+      ? { outcome: 'aborted' as const }
+      : opts.classify?.(err) ?? { outcome: 'error' as const };
+    await record(lease, null, c.outcome, c.options);
+    throw err;
   }
   await record(lease, result.usage, 'ok');
   return result.value;
